@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 
 import httpx
 import pytest
@@ -12,7 +13,7 @@ import respx
 os.environ["ELEVEN_REFRESH_TOKEN"] = "fake-refresh-token"
 os.environ["ELEVENREADER_STATE_DIR"] = os.path.join(tempfile.gettempdir(), "mcp-elevenreader-tests")
 
-from mcp_elevenreader import server  # noqa: E402
+from mcp_elevenreader import client, content, library, uploads  # noqa: E402
 
 API = "https://api.elevenlabs.io"
 TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
@@ -45,18 +46,19 @@ class Api:
 def api(monkeypatch, tmp_path):
     """Isolate every test from the real API, the real state file, and the other tests."""
     monkeypatch.setenv("ELEVEN_REFRESH_TOKEN", "fake-refresh-token")
-    monkeypatch.setattr(server, "STATE_FILE", tmp_path / "state" / "upload_state.json")
+    monkeypatch.setattr(uploads, "STATE_FILE", tmp_path / "state" / "upload_state.json")
     (tmp_path / "state").mkdir()
 
-    monkeypatch.setattr(server, "_token_cache", {"access_token": None, "expires_at": 0})
-    monkeypatch.setattr(server, "_reads_cache", {"data": None, "expires_at": 0})
-    monkeypatch.setattr(server, "_content_cache", {})
-    monkeypatch.setattr(server, "_upload_thread", None)
-    monkeypatch.setattr(server, "_priority_uploads", 0, raising=False)
+    monkeypatch.setattr(client, "_token_cache", {"access_token": None, "expires_at": 0})
+    monkeypatch.setattr(library, "_reads_cache", {"data": None, "expires_at": 0})
+    monkeypatch.setattr(content, "_content_cache", {})
+    monkeypatch.setattr(uploads, "_upload_thread", None)
+    monkeypatch.setattr(client, "_http_client", None)
+    monkeypatch.setattr(uploads, "_priority_uploads", 0)
     pause = threading.Event()
     pause.set()
-    monkeypatch.setattr(server, "_upload_pause", pause)
-    monkeypatch.setattr(server.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(uploads, "_upload_pause", pause)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
     # Any request without a route raises instead of reaching the network
     with respx.mock(assert_all_mocked=True, assert_all_called=False) as router:
@@ -64,12 +66,14 @@ def api(monkeypatch, tmp_path):
         # The worker must not outlive the mock
         pause.set()
         join_worker()
+    if client._http_client:
+        client._http_client.close()
 
 
 def join_worker():
-    if server._upload_thread:
-        server._upload_thread.join(timeout=10)
-        assert not server._upload_thread.is_alive(), "upload worker did not finish"
+    if uploads._upload_thread:
+        uploads._upload_thread.join(timeout=10)
+        assert not uploads._upload_thread.is_alive(), "upload worker did not finish"
 
 
 @pytest.fixture
@@ -102,7 +106,7 @@ def write_state():
             "failed": [],
             **extra,
         }
-        server.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        uploads.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
         return state
 
     return write
@@ -110,4 +114,4 @@ def write_state():
 
 @pytest.fixture
 def read_state():
-    return lambda: json.loads(server.STATE_FILE.read_text(encoding="utf-8"))
+    return lambda: json.loads(uploads.STATE_FILE.read_text(encoding="utf-8"))
