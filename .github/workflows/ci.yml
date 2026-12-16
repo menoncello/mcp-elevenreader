@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked
+      - run: uv run --locked ruff check
+
+  test:
+    name: test (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python }}  # sets UV_PYTHON, which wins over .python-version
+      - run: uv sync --locked
+      - run: uv run --locked python --version
+      - run: uv run --locked pytest
+
+  # The lockfile is not used here: uv pip resolves from pyproject.toml
+  mcp-versions:
+    name: test (mcp ${{ matrix.mcp.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mcp:
+          - { name: lowest, requirement: "mcp[cli]==1.27.1" }  # the minimum in pyproject.toml
+          - { name: newest, requirement: "mcp[cli]" }  # limited by the <2 in pyproject.toml
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv venv
+      - run: uv pip install -e . --group dev "${{ matrix.mcp.requirement }}"
+      - run: uv pip show mcp
+      - run: uv run --no-sync pytest
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv build
+      - name: Install the wheel in a clean environment
+        run: |
+          uv venv "$RUNNER_TEMP/clean"
+          uv pip install --python "$RUNNER_TEMP/clean" dist/*.whl
+      - name: Import the server
+        working-directory: ${{ runner.temp }}
+        run: |
+          clean/bin/python -c "
+          import asyncio
+          from mcp_elevenreader.server import main, mcp
+          assert len(asyncio.run(mcp.list_tools())) == 23
+          "
